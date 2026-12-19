@@ -4,7 +4,7 @@ import path from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { applyRegexScripts, sanitizeStaticHtml, splitFloorSegments } from '../src/core/regex-engine.js';
 import { applyMvuUpdates } from '../src/core/mvu-engine.js';
-import { assembleSessionStart } from '../src/core/prompt-assembler.js';
+import { assemblePreInvocation, assembleSessionStart } from '../src/core/prompt-assembler.js';
 import { StoryLogStore } from '../src/core/story-log.js';
 import {
   createDefaultConfig,
@@ -225,6 +225,112 @@ _.assign('meta', 'note', 'foo (bar); baz');
       expect(segs[0].html).not.toContain('```');
       expect(segs[0].title).toBe('角色状态面板');
     }
+  });
+
+  it('#18 locks the active preset and strips stale wave-preset wrappers from resumed story history', () => {
+    const card: CharacterCard = {
+      id: 'c-preset-lock',
+      name: '露露',
+      description: '测试角色',
+      personality: '',
+      scenario: '',
+      firstMessage: '开场',
+      messageExample: '',
+      systemPrompt: '',
+      postHistoryInstructions: '',
+      creatorNotes: '',
+      tags: [],
+      importedAt: '',
+    };
+    const meowPreset: Preset = {
+      id: 'meowssiah-test',
+      name: 'Meowssiah-2.1.7 (1)',
+      prompts: [
+        {
+          identifier: 'main',
+          name: 'Main',
+          role: 'system',
+          content: '当前预设：小猫之神。',
+          enabled: true,
+          marker: false,
+          injectionPosition: 0,
+          injectionDepth: 0,
+          injectionOrder: 0,
+          isSectionHeader: false,
+        },
+      ],
+      regexScripts: [],
+      samplingMeta: {},
+      importedAt: '',
+    };
+    const session: SessionRuntime = {
+      conversationId: 'default',
+      turnCount: 1,
+      lastUserInputHash: '',
+      injectedLorebookTurns: {},
+      lastStateInjectedHash: '',
+      lastPostHistoryTurn: 0,
+      recentMessages: [],
+      variables: {},
+      statData: {},
+      state: createDefaultState(),
+      latestOptions: [],
+    };
+    const resumedStoryBlock = [
+      '### Turn 1 (露露)',
+      '<wave_plan>',
+      '我即浪潮。',
+      '旧预设的计划内容',
+      '</wave_plan>',
+      '',
+      '<content>旧正文</content>',
+      '<wave_options>旧选项</wave_options>',
+    ].join('\n');
+
+    const bundle = assembleSessionStart({
+      config: createDefaultConfig(),
+      card,
+      preset: meowPreset,
+      lorebooks: [],
+      session,
+      resumedStoryBlock,
+      currentUserInput: '继续',
+    });
+    expect(bundle.systemMessage).not.toContain('<wave_plan>');
+    expect(bundle.systemMessage).not.toContain('我即浪潮');
+    expect(bundle.systemMessage).not.toContain('旧预设的计划内容');
+    expect(bundle.systemMessage).not.toContain('<wave_options>');
+    expect(bundle.systemMessage).toContain('<content>旧正文</content>');
+    expect(bundle.systemMessage).toContain('[当前预设锁定 · 最高优先级]');
+    expect(bundle.systemMessage).toContain('Meowssiah-2.1.7 (1)');
+    // The override notice must be the final block, closest to generation.
+    expect(bundle.systemMessage.includes('[当前预设锁定 · 最高优先级]')).toBe(true);
+    expect(bundle.systemMessage.indexOf('[当前预设锁定 · 最高优先级]')).toBeGreaterThan(
+      bundle.systemMessage.indexOf('[Story Panel Delivery]'),
+    );
+
+    const pre = assemblePreInvocation({
+      config: createDefaultConfig(),
+      card,
+      preset: meowPreset,
+      lorebooks: [],
+      session,
+      recentMessages: ['继续'],
+    });
+    expect(pre.systemMessage).toContain('[当前预设锁定 · 最高优先级]');
+
+    const wavePreset: Preset = { ...meowPreset, id: 'wave-test', name: '我即浪潮-1214-Clarté' };
+    const waveBundle = assembleSessionStart({
+      config: createDefaultConfig(),
+      card,
+      preset: wavePreset,
+      lorebooks: [],
+      session,
+      resumedStoryBlock,
+      currentUserInput: '继续',
+    });
+    expect(waveBundle.systemMessage).toContain('<wave_plan>');
+    expect(waveBundle.systemMessage).toContain('[当前预设锁定 · 最高优先级]');
   });
 
   it('keeps every registered MCP tool name within Antigravity 64-char qualified name limit and bounded to 7 tools', () => {

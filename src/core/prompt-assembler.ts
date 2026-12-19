@@ -31,6 +31,49 @@ export function hashText(text: string): string {
   return crypto.createHash('sha1').update(text).digest('hex').slice(0, 12);
 }
 
+/** Legacy wrapper/protocol tokens used by some community presets (e.g. "我即浪潮" wave preset). */
+const LEGACY_WAVE_PROTOCOL_RE = /<wave_plan\b|<wave_options\b|我即浪潮/i;
+
+function presetDeclaresLegacyWaveProtocol(preset: Preset | null): boolean {
+  if (!preset) return false;
+  if (LEGACY_WAVE_PROTOCOL_RE.test(preset.name || '')) return true;
+  for (const item of preset.prompts ?? []) {
+    if (item && typeof item.content === 'string' && LEGACY_WAVE_PROTOCOL_RE.test(item.content)) return true;
+  }
+  return false;
+}
+
+/**
+ * Strips wrappers left in persisted story history by a previously active preset when the current
+ * preset no longer uses that protocol. Prevents the model from imitating stale formats on resume.
+ */
+export function stripStalePresetArtifacts(text: string, preset: Preset | null): string {
+  if (!text) return text;
+  if (presetDeclaresLegacyWaveProtocol(preset)) return text;
+  return text
+    .replace(/<wave_plan\b[^>]*>[\s\S]*?<\/wave_plan>\s*/gi, '')
+    .replace(/<wave_options\b[^>]*>[\s\S]*?<\/wave_options>\s*/gi, '')
+    .replace(/<!--\s*wave-clock:[^>]*?-->\s*/gi, '')
+    .replace(/^\s+/, '');
+}
+
+/**
+ * Appended at the tail of every injected prompt so a long conversation whose earlier history still
+ * contains another preset's prompt/identity/format is overridden by the active preset.
+ */
+export function buildPresetOverrideNotice(preset: Preset | null): string {
+  if (!preset) return '';
+  const lines = [
+    '[当前预设锁定 · 最高优先级]',
+    `当前生效预设：「${preset.name}」（${preset.id}）。`,
+    '只遵循本轮注入的当前预设、角色卡与状态设定来写作与排版。',
+  ];
+  lines.push(
+    '本对话更早历史中若残留旧预设的提示词、身份自称、专属标签或输出格式（例如旧预设遗留的规划块、选项块、固定署名或自称），均已作废并被当前预设覆盖：严禁模仿、续写、复述或沿用那些旧标签与旧格式，直接从当前预设要求的格式开始输出。',
+  );
+  return lines.join('\n');
+}
+
 /**
  * Splits a large systemMessage into multiple UTF-8 byte-bounded chunks so that
  * Antigravity's per-step hook message cap (~24 KB) never truncates trailing
@@ -343,7 +386,8 @@ export function assembleSessionStart(params: {
   }
 
   if (resumedStoryBlock && resumedStoryBlock.trim()) {
-    parts.push(resumedStoryBlock.trim());
+    const cleanedResumed = stripStalePresetArtifacts(resumedStoryBlock, preset);
+    if (cleanedResumed.trim()) parts.push(cleanedResumed.trim());
   }
 
   // 2. Depth >= 1 In-Chat injections (World Info @D>=1 + Preset @D>=1), live state, and Author's Note
@@ -418,7 +462,8 @@ export function assembleSessionStart(params: {
   const bopomofoHint =
     filteredContent.hitCount > 0 ? buildBopomofoFilterHint(config.sensitiveWordFilter) : '';
   const paddingBlock = buildPromptPaddingBlock(config.promptPadding).block;
-  const systemMessage = [paddingBlock, filteredContent.text, bopomofoHint, deliveryBlock]
+  const presetOverrideNotice = buildPresetOverrideNotice(preset);
+  const systemMessage = [paddingBlock, filteredContent.text, bopomofoHint, deliveryBlock, presetOverrideNotice]
     .filter((p) => p.trim().length > 0)
     .join('\n\n---\n\n');
 
@@ -570,8 +615,9 @@ export function assemblePreInvocation(params: {
   const preBopomofoHint =
     filteredPre.hitCount > 0 ? buildBopomofoFilterHint(config.sensitiveWordFilter) : '';
 
+  const presetOverrideNotice = buildPresetOverrideNotice(preset);
   return {
-    systemMessage: [filteredPre.text, preBopomofoHint].filter(Boolean).join('\n\n'),
+    systemMessage: [filteredPre.text, preBopomofoHint, presetOverrideNotice].filter(Boolean).join('\n\n'),
     triggeredLorebookKeys: scan.triggered.map((x) => x.entryKey),
     skippedByCooldown: scan.skippedByCooldown,
     injectedPostHistory,
